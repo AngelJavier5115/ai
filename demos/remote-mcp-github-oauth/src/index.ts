@@ -92,6 +92,7 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				const { data } = await octokit.rest.search.code({
 					q: `${query} repo:${owner}/${repo}`,
 					per_page: perPage,
+					headers: { accept: "application/vnd.github.text-match+json" },
 				});
 				const matches = data.items.map((item) => ({
 					name: item.name,
@@ -103,6 +104,51 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				}));
 				return {
 					content: [{ text: JSON.stringify({ total_count: data.total_count, incomplete_results: data.incomplete_results, matches }, null, 2), type: "text" }],
+				};
+			},
+		);
+
+		this.server.registerTool(
+			"listRepositoryTree",
+			{
+				description: "Lista recursivamente los archivos de un repositorio GitHub en una sola llamada. Útil para explorar repositorios del SDK de Horizon y encontrar archivos sin recorrer carpeta por carpeta.",
+				inputSchema: z.object({
+					owner: z.string(),
+					repo: z.string(),
+					ref: z.string().optional().describe("Rama, por defecto la rama predeterminada del repositorio"),
+					pathPrefix: z.string().optional().describe("Limita los resultados a una carpeta o prefijo de ruta"),
+					limit: z.number().int().min(1).max(1000).optional().default(500),
+				}),
+			},
+			async ({ owner, repo, ref, pathPrefix, limit }) => {
+				const { data: repository } = await octokit.rest.repos.get({ owner, repo });
+				const selectedRef = ref || repository.default_branch;
+				const branch = await octokit.rest.repos.getBranch({ owner, repo, branch: selectedRef });
+				const commit = await octokit.rest.git.getCommit({ owner, repo, commit_sha: branch.data.commit.sha });
+				const tree = await octokit.rest.git.getTree({
+					owner,
+					repo,
+					tree_sha: commit.data.tree.sha,
+					recursive: "true",
+				});
+				const entries = tree.data.tree
+					.filter((entry) => entry.type === "blob" && entry.path && (!pathPrefix || entry.path.startsWith(pathPrefix)))
+					.slice(0, limit)
+					.map((entry) => ({ path: entry.path, sha: entry.sha, size: entry.size, url: entry.url }));
+				return {
+					content: [{
+						text: JSON.stringify({
+						repository: `${owner}/${repo}`,
+						ref: selectedRef,
+						commit: branch.data.commit.sha,
+						total_files_in_tree: tree.data.tree.filter((entry) => entry.type === "blob").length,
+						truncated_by_github: tree.data.truncated,
+						returned: entries.length,
+						limit,
+						files: entries,
+					}, null, 2),
+						type: "text",
+					}],
 				};
 			},
 		);
@@ -249,7 +295,7 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				}),
 			},
 			async ({ owner, repo, path, base64Content, message, branch }) => {
-				const normalizedBase64 = base64Content.replace(/\\s/g, "");
+				const normalizedBase64 = base64Content.replace(/\s/g, "");
 				if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(normalizedBase64)) {
 					throw new Error("El contenido no es base64 válido. Envía base64 puro, sin prefijo data:.");
 				}
