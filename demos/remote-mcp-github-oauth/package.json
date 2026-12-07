@@ -16,7 +16,8 @@
     "hono": "^4.12.27",
     "just-pick": "^4.2.0",
     "octokit": "^5.0.5",
-    "zod": "^4.4.3"
+    "zod": "^4.4.3",
+    "fflate": "^0.8.2"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260628.1",
