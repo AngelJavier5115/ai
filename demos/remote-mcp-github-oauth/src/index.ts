@@ -361,7 +361,7 @@ export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props
 				return { content: [{ text: JSON.stringify({
 					number: issue.number, title: issue.title, state: issue.state, body: issue.body,
 					user: issue.user?.login, labels: issue.labels.map((label) => typeof label === "string" ? label : label.name),
-					assignees: issue.assignees.map((user) => user.login), created_at: issue.created_at,
+					assignees: issue.assignees?.map((user) => user.login) ?? [], created_at: issue.created_at,
 					updated_at: issue.updated_at, html_url: issue.html_url,
 					comments: commentsResponse.data.map((comment) => ({ id: comment.id, user: comment.user?.login, body: comment.body, created_at: comment.created_at, html_url: comment.html_url })),
 				}, null, 2), type: "text" }] };
