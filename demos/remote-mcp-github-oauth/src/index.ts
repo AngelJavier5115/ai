@@ -187,6 +187,59 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 		);
 
 		this.server.registerTool(
+			"deleteFile",
+			{
+				description: "Elimina un archivo de un repositorio de GitHub creando un commit. Acción destructiva: úsala únicamente cuando el usuario haya pedido explícitamente eliminar ese archivo. Comprueba la ruta y la rama antes de ejecutarla.",
+				inputSchema: z.object({
+					owner: z.string(),
+					repo: z.string(),
+					path: z.string().describe("Ruta exacta del archivo que se eliminará"),
+					message: z.string().describe("Mensaje del commit de eliminación"),
+					branch: z.string().optional().describe("Rama destino; si se omite, usa la rama predeterminada"),
+				}),
+			},
+			async ({ owner, repo, path, message, branch }) => {
+				const existing = await octokit.rest.repos.getContent({ owner, repo, path, ref: branch });
+				if (Array.isArray(existing.data) || !("sha" in existing.data)) {
+					throw new Error("La ruta indicada no corresponde a un archivo individual.");
+				}
+				const { data } = await octokit.rest.repos.deleteFile({
+					owner,
+					repo,
+					path,
+					message,
+					sha: existing.data.sha,
+					branch,
+				});
+				return {
+					content: [{ text: `Archivo '${path}' eliminado de ${branch || "la rama predeterminada"}. Commit: ${data.commit.html_url}`, type: "text" }],
+				};
+			},
+		);
+
+		this.server.registerTool(
+			"deleteBranch",
+			{
+				description: "Elimina una rama de GitHub. Acción destructiva: úsala únicamente cuando el usuario haya pedido explícitamente eliminar esa rama. La rama predeterminada está protegida y no se puede eliminar con esta herramienta.",
+				inputSchema: z.object({
+					owner: z.string(),
+					repo: z.string(),
+					branch: z.string().describe("Nombre exacto de la rama que se eliminará, sin refs/heads/"),
+				}),
+			},
+			async ({ owner, repo, branch }) => {
+				const { data: repository } = await octokit.rest.repos.get({ owner, repo });
+				if (branch === repository.default_branch) {
+					throw new Error(`Por seguridad, no se permite eliminar la rama predeterminada '${repository.default_branch}'.`);
+				}
+				await octokit.rest.git.deleteRef({ owner, repo, ref: `heads/${branch}` });
+				return {
+					content: [{ text: `Rama '${branch}' eliminada correctamente de ${owner}/${repo}.`, type: "text" }],
+				};
+			},
+		);
+
+		this.server.registerTool(
 			"createPullRequest",
 			{
 				description: "Abre un Pull Request en un repositorio de GitHub.",
