@@ -221,9 +221,11 @@ function createServer() {
 }
 
 export default new OAuthProvider({
-	apiHandler: async (request, env, ctx) => {
-		const server = createServer();
-		return createMcpHandler(server)(request, env, ctx);
+	apiHandler: {
+		fetch: async (request, env, ctx) => {
+			const server = createServer();
+			return createMcpHandler(server)(request, env, ctx);
+		},
 	},
 	apiRoute: "/mcp",
 	authorizeEndpoint: "/authorize",
