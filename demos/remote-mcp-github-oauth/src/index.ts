@@ -1,5 +1,5 @@
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
-import { McpServer } from "@modelcontextprotocol/server";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpAgent } from "agents/mcp";
 import { Octokit } from "octokit";
 import { z } from "zod";
@@ -22,7 +22,7 @@ function encodeBase64Utf8(str: string): string {
 }
 
 function decodeBase64Utf8(base64: string): string {
-	const binary = atob(base64.replace(/\s/g, ""));
+	const binary = atob(base64.replace(/\\s/g, ""));
 	const bytes = new Uint8Array(binary.length);
 	for (let i = 0; i < binary.length; i++) {
 		bytes[i] = binary.charCodeAt(i);
@@ -224,7 +224,7 @@ export default new OAuthProvider({
 	clientRegistrationEndpoint: "/register",
 	defaultHandler: GitHubHandler as any,
 	resourceMetadata: {
-		resource: "https://workers.dev",
+		resource: "https://github-mcp-server.93mrangel.workers.dev/mcp",
 	},
 	tokenEndpoint: "/token",
 });
