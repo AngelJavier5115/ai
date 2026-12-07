@@ -216,13 +216,23 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 	}
 }
 
+// Give OAuthProvider explicit ExportedHandler objects for both routes.
+// This avoids passing framework/SDK handler values through an ambiguous runtime shape.
+const mcpHandler = MyMCP.serve("/mcp");
+
+const authHandler = {
+	fetch(request: Request, env: any, ctx: ExecutionContext) {
+		return GitHubHandler.fetch(request, env, ctx);
+	},
+};
+
 export default new OAuthProvider({
 	apiHandlers: {
-		"/mcp": MyMCP.serve("/mcp"),
+		"/mcp": mcpHandler,
 	},
 	authorizeEndpoint: "/authorize",
 	clientRegistrationEndpoint: "/register",
-	defaultHandler: GitHubHandler as any,
+	defaultHandler: authHandler,
 	resourceMetadata: {
 		resource: "https://github-mcp-server.93mrangel.workers.dev/mcp",
 	},
