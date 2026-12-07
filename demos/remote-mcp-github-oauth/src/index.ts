@@ -33,7 +33,7 @@ function decodeBase64Utf8(base64: string): string {
 export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props> {
 	server = new McpServer({
 		name: "GitHub Read-Write MCP Server",
-		version: "1.1.0",
+		version: "1.2.0",
 	});
 
 	async init() {
@@ -283,6 +283,43 @@ export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props
 			},
 		);
 
+
+		this.server.registerTool(
+			"listWorkflowArtifacts",
+			{
+				description: "Lista los artefactos descargables de una ejecución de GitHub Actions, incluyendo ID, nombre, tamaño, expiración y URL.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), runId: z.number().int(), perPage: z.number().int().min(1).max(100).optional().default(100) }),
+			},
+			async ({ owner, repo, runId, perPage }) => {
+				const { data } = await octokit.rest.actions.listWorkflowRunArtifacts({ owner, repo, run_id: runId, per_page: perPage });
+				const artifacts = data.artifacts.map((a) => ({ id: a.id, name: a.name, size_in_bytes: a.size_in_bytes, expired: a.expired, created_at: a.created_at, expires_at: a.expires_at, archive_download_url: a.archive_download_url }));
+				return { content: [{ text: JSON.stringify({ total_count: data.total_count, artifacts }, null, 2), type: "text" }] };
+			},
+		);
+
+		this.server.registerTool(
+			"downloadWorkflowArtifact",
+			{
+				description: "Descarga un artefacto ZIP de GitHub Actions y devuelve su contenido en base64 para que el agente pueda inspeccionarlo. Por seguridad limita la descarga a 8 MiB; para artefactos mayores devuelve un error con indicación de usar la URL de GitHub.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), artifactId: z.number().int() }),
+			},
+			async ({ owner, repo, artifactId }) => {
+				const { data: artifact } = await octokit.rest.actions.getArtifact({ owner, repo, artifact_id: artifactId });
+				if (artifact.expired) throw new Error("El artefacto ya expiró en GitHub Actions.");
+				if (artifact.size_in_bytes > 8 * 1024 * 1024) throw new Error(`El artefacto pesa ${artifact.size_in_bytes} bytes y supera el límite MCP de 8 MiB. Descárgalo desde: ${artifact.archive_download_url}`);
+				const response = await fetch(`https://api.github.com/repos/${owner}/${repo}/actions/artifacts/${artifactId}/zip`, {
+					headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "github-mcp-server" },
+					redirect: "follow",
+				});
+				if (!response.ok) throw new Error(`GitHub no pudo descargar el artefacto (HTTP ${response.status}).`);
+				const bytes = new Uint8Array(await response.arrayBuffer());
+				if (bytes.byteLength > 8 * 1024 * 1024) throw new Error("La descarga supera el límite de 8 MiB.");
+				let binary = "";
+				for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
+				return { content: [{ text: JSON.stringify({ artifact_id: artifactId, name: artifact.name, size_in_bytes: bytes.byteLength, format: "zip", base64: btoa(binary) }), type: "text" }] };
+			},
+		);
+
 		this.server.registerTool(
 			"uploadBinaryFile",
 			{
@@ -343,6 +380,43 @@ export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props
 					created_at: item.created_at, updated_at: item.updated_at, html_url: item.html_url,
 				}));
 				return { content: [{ text: JSON.stringify(issues, null, 2), type: "text" }] };
+			},
+		);
+
+
+		this.server.registerTool(
+			"updateIssue",
+			{
+				description: "Edita los campos indicados de un issue: título, cuerpo, estado, etiquetas y asignados. Los campos omitidos permanecen sin cambios.",
+				inputSchema: z.object({
+					owner: z.string(), repo: z.string(), issueNumber: z.number().int(),
+					title: z.string().optional(), body: z.string().optional(),
+					state: z.enum(["open", "closed"]).optional(),
+					labels: z.array(z.string()).optional(), assignees: z.array(z.string()).optional(),
+				}),
+			},
+			async ({ owner, repo, issueNumber, ...fields }) => {
+				const update: any = {};
+				if (fields.title !== undefined) update.title = fields.title;
+				if (fields.body !== undefined) update.body = fields.body;
+				if (fields.state !== undefined) update.state = fields.state;
+				if (fields.labels !== undefined) update.labels = fields.labels;
+				if (fields.assignees !== undefined) update.assignees = fields.assignees;
+				if (Object.keys(update).length === 0) throw new Error("Indica al menos un campo para actualizar.");
+				const { data } = await octokit.rest.issues.update({ owner, repo, issue_number: issueNumber, ...update });
+				return { content: [{ text: JSON.stringify({ number: data.number, title: data.title, state: data.state, labels: data.labels.map((x) => typeof x === "string" ? x : x.name), assignees: data.assignees?.map((x) => x.login) ?? [], html_url: data.html_url }, null, 2), type: "text" }] };
+			},
+		);
+
+		this.server.registerTool(
+			"closeIssue",
+			{
+				description: "Cierra un issue sin eliminarlo. Acción de escritura: úsala solo cuando el usuario haya pedido cerrar ese issue.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), issueNumber: z.number().int(), stateReason: z.enum(["completed", "not_planned"]).optional().default("completed") }),
+			},
+			async ({ owner, repo, issueNumber, stateReason }) => {
+				const { data } = await octokit.rest.issues.update({ owner, repo, issue_number: issueNumber, state: "closed", state_reason: stateReason });
+				return { content: [{ text: JSON.stringify({ number: data.number, state: data.state, state_reason: data.state_reason, html_url: data.html_url }, null, 2), type: "text" }] };
 			},
 		);
 
@@ -415,6 +489,19 @@ export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props
 					created_at: pr.created_at, updated_at: pr.updated_at, html_url: pr.html_url,
 				}));
 				return { content: [{ text: JSON.stringify(prs, null, 2), type: "text" }] };
+			},
+		);
+
+
+		this.server.registerTool(
+			"closePullRequest",
+			{
+				description: "Cierra un pull request sin fusionarlo. No elimina el registro ni los commits. Úsala solo cuando el usuario haya pedido cerrar ese PR.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), pullNumber: z.number().int() }),
+			},
+			async ({ owner, repo, pullNumber }) => {
+				const { data } = await octokit.rest.pulls.update({ owner, repo, pull_number: pullNumber, state: "closed" });
+				return { content: [{ text: JSON.stringify({ number: data.number, state: data.state, merged: data.merged, html_url: data.html_url }, null, 2), type: "text" }] };
 			},
 		);
 
