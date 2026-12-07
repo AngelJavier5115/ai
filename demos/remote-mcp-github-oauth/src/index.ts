@@ -408,6 +408,55 @@ export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props
 		);
 
 
+
+		this.server.registerTool(
+			"publishWorkflowArtifactAsReleaseAsset",
+			{
+				description: "Transfiere un artefacto grande de GitHub Actions directamente a un GitHub Release prerelease y devuelve un enlace de descarga del ZIP. Admite archivos mucho mayores que el límite de respuesta MCP; crea un release visible en el repositorio. Requiere confirmación explícita PUBLISH.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), artifactId: z.number().int(), confirmation: z.literal("PUBLISH") }),
+			},
+			async ({ owner, repo, artifactId }) => {
+				const { data: artifact } = await octokit.rest.actions.getArtifact({ owner, repo, artifact_id: artifactId });
+				if (artifact.expired) throw new Error("El artefacto ya expiró en GitHub Actions.");
+				const tagName = `mcp-artifact-${artifactId}`;
+				let release: any;
+				try {
+					const existing = await octokit.rest.repos.getReleaseByTag({ owner, repo, tag: tagName });
+					release = existing.data;
+				} catch (error: any) {
+					if (error.status !== 404) throw error;
+					const { data: run } = await octokit.rest.actions.getWorkflowRun({ owner, repo, run_id: artifact.workflow_run?.id ?? 0 });
+					const created = await octokit.rest.repos.createRelease({
+						owner, repo, tag_name: tagName, target_commitish: run.head_sha,
+						name: `CI artifact: ${artifact.name}`,
+						body: `Temporary prerelease asset exported from GitHub Actions artifact ${artifact.id} (run ${artifact.workflow_run?.id ?? "unknown"}). Source artifact expires: ${artifact.expires_at}.`,
+						draft: false, prerelease: true,
+					});
+					release = created.data;
+				}
+				const assetName = `${artifact.name.replace(/[^A-Za-z0-9._-]/g, "-")}.zip`;
+				const existingAsset = release.assets?.find((asset: any) => asset.name === assetName);
+				if (existingAsset) {
+					return { content: [{ text: JSON.stringify({ release_url: release.html_url, download_url: existingAsset.browser_download_url, asset_name: existingAsset.name, size: existingAsset.size, already_published: true }, null, 2), type: "text" }] };
+				}
+				const source = await fetch(`https://api.github.com/repos/${owner}/${repo}/actions/artifacts/${artifactId}/zip`, {
+					headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "github-mcp-server" },
+					redirect: "follow",
+				});
+				if (!source.ok || !source.body) throw new Error(`No se pudo obtener el ZIP del artefacto (HTTP ${source.status}).`);
+				const uploadUrl = `https://uploads.github.com/repos/${owner}/${repo}/releases/${release.id}/assets?name=${encodeURIComponent(assetName)}`;
+				const uploaded = await fetch(uploadUrl, {
+					method: "POST",
+					headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/vnd.github+json", "Content-Type": "application/zip", "Content-Length": String(artifact.size_in_bytes), "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "github-mcp-server" },
+					body: source.body,
+				});
+				if (!uploaded.ok) throw new Error(`GitHub Release no aceptó el archivo (HTTP ${uploaded.status}). El prerelease puede existir sin el asset.`);
+				const asset = await uploaded.json() as any;
+				return { content: [{ text: JSON.stringify({ release_url: release.html_url, download_url: asset.browser_download_url, asset_name: asset.name, size: asset.size, prerelease: true, note: "El archivo se publica como ZIP del artefacto. Si el repositorio es público, el enlace puede descargarse sin iniciar sesión; si es privado, se requiere acceso al repositorio." }, null, 2), type: "text" }] };
+			},
+		);
+
+
 		this.server.registerTool(
 			"uploadBinaryFile",
 			{
