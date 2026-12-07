@@ -6,7 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "keep_vars": true,
   "vars": {
-    "MCP_RESOURCE": "https://workers.dev"
+    "MCP_RESOURCE": "https://github-mcp-server.93mrangel.workers.dev/mcp"
   },
   "durable_objects": {
     "bindings": [
