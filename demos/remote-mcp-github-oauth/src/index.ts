@@ -33,7 +33,7 @@ function decodeBase64Utf8(base64: string): string {
 export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props> {
 	server = new McpServer({
 		name: "GitHub Read-Write MCP Server",
-		version: "1.0.0",
+		version: "1.1.0",
 	});
 
 	async init() {
@@ -318,6 +318,192 @@ export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props
 				return {
 					content: [{ text: `Archivo binario guardado en ${path}. Commit: ${data.commit.html_url}`, type: "text" }],
 				};
+			},
+		);
+
+
+		// Issues: lectura, creación y conversación.
+		this.server.registerTool(
+			"listIssues",
+			{
+				description: "Lista issues de un repositorio, con filtros por estado, etiquetas y paginación. Por defecto excluye PRs.",
+				inputSchema: z.object({
+					owner: z.string(), repo: z.string(),
+					state: z.enum(["open", "closed", "all"]).optional().default("open"),
+					labels: z.array(z.string()).optional(),
+					perPage: z.number().int().min(1).max(100).optional().default(30),
+					page: z.number().int().min(1).optional().default(1),
+				}),
+			},
+			async ({ owner, repo, state, labels, perPage, page }) => {
+				const { data } = await octokit.rest.issues.listForRepo({ owner, repo, state, labels: labels?.join(","), per_page: perPage, page });
+				const issues = data.filter((item) => !("pull_request" in item)).map((item) => ({
+					number: item.number, title: item.title, state: item.state, body: item.body,
+					user: item.user?.login, labels: item.labels.map((label) => typeof label === "string" ? label : label.name),
+					created_at: item.created_at, updated_at: item.updated_at, html_url: item.html_url,
+				}));
+				return { content: [{ text: JSON.stringify(issues, null, 2), type: "text" }] };
+			},
+		);
+
+		this.server.registerTool(
+			"getIssue",
+			{
+				description: "Lee un issue completo y sus comentarios de conversación.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), issueNumber: z.number().int() }),
+			},
+			async ({ owner, repo, issueNumber }) => {
+				const [issueResponse, commentsResponse] = await Promise.all([
+					octokit.rest.issues.get({ owner, repo, issue_number: issueNumber }),
+					octokit.rest.issues.listComments({ owner, repo, issue_number: issueNumber, per_page: 100 }),
+				]);
+				const issue = issueResponse.data;
+				return { content: [{ text: JSON.stringify({
+					number: issue.number, title: issue.title, state: issue.state, body: issue.body,
+					user: issue.user?.login, labels: issue.labels.map((label) => typeof label === "string" ? label : label.name),
+					assignees: issue.assignees.map((user) => user.login), created_at: issue.created_at,
+					updated_at: issue.updated_at, html_url: issue.html_url,
+					comments: commentsResponse.data.map((comment) => ({ id: comment.id, user: comment.user?.login, body: comment.body, created_at: comment.created_at, html_url: comment.html_url })),
+				}, null, 2), type: "text" }] };
+			},
+		);
+
+		this.server.registerTool(
+			"createIssue",
+			{
+				description: "Crea un issue en GitHub. Solo crea el issue solicitado; no lo asigna ni etiqueta salvo que se indiquen.",
+				inputSchema: z.object({
+					owner: z.string(), repo: z.string(), title: z.string().min(1), body: z.string().optional(),
+					labels: z.array(z.string()).optional(), assignees: z.array(z.string()).optional(),
+				}),
+			},
+			async ({ owner, repo, title, body, labels, assignees }) => {
+				const { data } = await octokit.rest.issues.create({ owner, repo, title, body, labels, assignees });
+				return { content: [{ text: JSON.stringify({ number: data.number, title: data.title, html_url: data.html_url, state: data.state }, null, 2), type: "text" }] };
+			},
+		);
+
+		this.server.registerTool(
+			"commentOnIssue",
+			{
+				description: "Publica un comentario en un issue. Úsala solo cuando el usuario haya pedido responder o comentar.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), issueNumber: z.number().int(), body: z.string().min(1) }),
+			},
+			async ({ owner, repo, issueNumber, body }) => {
+				const { data } = await octokit.rest.issues.createComment({ owner, repo, issue_number: issueNumber, body });
+				return { content: [{ text: JSON.stringify({ id: data.id, html_url: data.html_url, created_at: data.created_at }, null, 2), type: "text" }] };
+			},
+		);
+
+		// Pull requests: inspección del diff, comentarios, revisiones y merge.
+		this.server.registerTool(
+			"listPullRequests",
+			{
+				description: "Lista pull requests con filtros por estado y rama base, incluyendo ramas y enlaces.",
+				inputSchema: z.object({
+					owner: z.string(), repo: z.string(),
+					state: z.enum(["open", "closed", "all"]).optional().default("open"),
+					base: z.string().optional(), perPage: z.number().int().min(1).max(100).optional().default(30),
+					page: z.number().int().min(1).optional().default(1),
+				}),
+			},
+			async ({ owner, repo, state, base, perPage, page }) => {
+				const { data } = await octokit.rest.pulls.list({ owner, repo, state, base, per_page: perPage, page, sort: "updated", direction: "desc" });
+				const prs = data.map((pr) => ({
+					number: pr.number, title: pr.title, state: pr.state, draft: pr.draft,
+					user: pr.user?.login, head: pr.head.ref, head_sha: pr.head.sha, base: pr.base.ref,
+					created_at: pr.created_at, updated_at: pr.updated_at, html_url: pr.html_url,
+				}));
+				return { content: [{ text: JSON.stringify(prs, null, 2), type: "text" }] };
+			},
+		);
+
+		this.server.registerTool(
+			"getPullRequest",
+			{
+				description: "Lee los metadatos de un PR y obtiene sus archivos modificados con estadísticas y patch/diff por archivo. Revisa el diff antes de aprobar o fusionar.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), pullNumber: z.number().int() }),
+			},
+			async ({ owner, repo, pullNumber }) => {
+				const [prResponse, filesResponse, reviewsResponse] = await Promise.all([
+					octokit.rest.pulls.get({ owner, repo, pull_number: pullNumber }),
+					octokit.rest.pulls.listFiles({ owner, repo, pull_number: pullNumber, per_page: 100 }),
+					octokit.rest.pulls.listReviews({ owner, repo, pull_number: pullNumber, per_page: 100 }),
+				]);
+				const pr = prResponse.data;
+				return { content: [{ text: JSON.stringify({
+					number: pr.number, title: pr.title, body: pr.body, state: pr.state, draft: pr.draft,
+					merged: pr.merged, mergeable: pr.mergeable, mergeable_state: pr.mergeable_state,
+					user: pr.user?.login, head: { ref: pr.head.ref, sha: pr.head.sha }, base: { ref: pr.base.ref, sha: pr.base.sha },
+					commits: pr.commits, changed_files: pr.changed_files, additions: pr.additions, deletions: pr.deletions,
+					created_at: pr.created_at, updated_at: pr.updated_at, html_url: pr.html_url,
+					files: filesResponse.data.map((file) => ({ filename: file.filename, status: file.status, additions: file.additions, deletions: file.deletions, changes: file.changes, patch: file.patch })),
+					reviews: reviewsResponse.data.map((review) => ({ id: review.id, user: review.user?.login, state: review.state, body: review.body, submitted_at: review.submitted_at })),
+				}, null, 2), type: "text" }] };
+			},
+		);
+
+		this.server.registerTool(
+			"listPullRequestComments",
+			{
+				description: "Obtiene comentarios generales y comentarios de revisión en línea de un PR.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), pullNumber: z.number().int() }),
+			},
+			async ({ owner, repo, pullNumber }) => {
+				const [conversation, inline] = await Promise.all([
+					octokit.rest.issues.listComments({ owner, repo, issue_number: pullNumber, per_page: 100 }),
+					octokit.rest.pulls.listReviewComments({ owner, repo, pull_number: pullNumber, per_page: 100 }),
+				]);
+				return { content: [{ text: JSON.stringify({
+					conversation_comments: conversation.data.map((c) => ({ id: c.id, user: c.user?.login, body: c.body, created_at: c.created_at, html_url: c.html_url })),
+					review_comments: inline.data.map((c) => ({ id: c.id, user: c.user?.login, path: c.path, line: c.line, body: c.body, created_at: c.created_at, html_url: c.html_url })),
+				}, null, 2), type: "text" }] };
+			},
+		);
+
+		this.server.registerTool(
+			"commentOnPullRequest",
+			{
+				description: "Publica un comentario general en la conversación de un PR. Úsala solo cuando el usuario haya pedido comentar.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), pullNumber: z.number().int(), body: z.string().min(1) }),
+			},
+			async ({ owner, repo, pullNumber, body }) => {
+				const { data } = await octokit.rest.issues.createComment({ owner, repo, issue_number: pullNumber, body });
+				return { content: [{ text: JSON.stringify({ id: data.id, html_url: data.html_url, created_at: data.created_at }, null, 2), type: "text" }] };
+			},
+		);
+
+		this.server.registerTool(
+			"reviewPullRequest",
+			{
+				description: "Envía una revisión formal de un PR: APPROVE, REQUEST_CHANGES o COMMENT. Revisa primero el PR y su diff. No apruebes ni solicites cambios sin que el usuario lo haya pedido explícitamente.",
+				inputSchema: z.object({
+					owner: z.string(), repo: z.string(), pullNumber: z.number().int(),
+					event: z.enum(["APPROVE", "REQUEST_CHANGES", "COMMENT"]),
+					body: z.string().optional(),
+				}),
+			},
+			async ({ owner, repo, pullNumber, event, body }) => {
+				if (event !== "APPROVE" && !body?.trim()) throw new Error("Incluye el texto de la revisión para REQUEST_CHANGES o COMMENT.");
+				const { data } = await octokit.rest.pulls.createReview({ owner, repo, pull_number: pullNumber, event, body });
+				return { content: [{ text: JSON.stringify({ id: data.id, state: data.state, html_url: data.html_url, submitted_at: data.submitted_at }, null, 2), type: "text" }] };
+			},
+		);
+
+		this.server.registerTool(
+			"mergePullRequest",
+			{
+				description: "Fusiona inmediatamente un PR. Acción irreversible: úsala únicamente tras una instrucción explícita del usuario para fusionar ese PR. Comprueba estado, checks, revisiones y diff; usa expectedHeadSha para evitar fusionar si la rama cambió.",
+				inputSchema: z.object({
+					owner: z.string(), repo: z.string(), pullNumber: z.number().int(),
+					mergeMethod: z.enum(["merge", "squash", "rebase"]).optional().default("squash"),
+					expectedHeadSha: z.string().optional(),
+				}),
+			},
+			async ({ owner, repo, pullNumber, mergeMethod, expectedHeadSha }) => {
+				if (!expectedHeadSha) throw new Error("Se requiere expectedHeadSha: consulta primero el PR y confirma el SHA actual de head.");
+				const { data } = await octokit.rest.pulls.merge({ owner, repo, pull_number: pullNumber, merge_method: mergeMethod, sha: expectedHeadSha });
+				return { content: [{ text: JSON.stringify({ merged: data.merged, sha: data.sha, message: data.message }, null, 2), type: "text" }] };
 			},
 		);
 
