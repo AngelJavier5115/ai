@@ -1,7 +1,6 @@
-import { env } from "cloudflare:workers";
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
 import { McpServer } from "@modelcontextprotocol/server";
-import { createMcpHandler, getMcpAuthContext } from "agents/mcp/server";
+import { McpAgent } from "agents/mcp";
 import { Octokit } from "octokit";
 import { z } from "zod";
 import { GitHubHandler } from "./github-handler";
@@ -31,17 +30,16 @@ function decodeBase64Utf8(base64: string): string {
 	return new TextDecoder().decode(bytes);
 }
 
-function createServer() {
-	const server = new McpServer({
+export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
+	server = new McpServer({
 		name: "GitHub Read-Write MCP Server",
 		version: "1.0.0",
 	});
-	const props = getMcpAuthContext()?.props as Props | undefined;
 
-	if (props) {
-		const octokit = new Octokit({ auth: props.accessToken });
+	async init() {
+		const octokit = new Octokit({ auth: this.props.accessToken });
 
-		server.registerTool(
+		this.server.registerTool(
 			"getUserInfo",
 			{
 				description: "Obtiene la información del usuario autenticado en GitHub.",
@@ -54,7 +52,7 @@ function createServer() {
 			},
 		);
 
-		server.registerTool(
+		this.server.registerTool(
 			"listRepos",
 			{
 				description: "Lista los repositorios del usuario autenticado en GitHub.",
@@ -79,7 +77,7 @@ function createServer() {
 			},
 		);
 
-		server.registerTool(
+		this.server.registerTool(
 			"getFileOrDir",
 			{
 				description: "Lee el contenido de un archivo o lista los archivos de una carpeta en un repositorio.",
@@ -114,7 +112,7 @@ function createServer() {
 			},
 		);
 
-		server.registerTool(
+		this.server.registerTool(
 			"createOrUpdateFile",
 			{
 				description: "Crea un archivo nuevo o actualiza uno existente haciendo un commit en GitHub.",
@@ -159,7 +157,7 @@ function createServer() {
 			},
 		);
 
-		server.registerTool(
+		this.server.registerTool(
 			"createBranch",
 			{
 				description: "Crea una rama nueva a partir de otra rama existente.",
@@ -188,7 +186,7 @@ function createServer() {
 			},
 		);
 
-		server.registerTool(
+		this.server.registerTool(
 			"createPullRequest",
 			{
 				description: "Abre un Pull Request en un repositorio de GitHub.",
@@ -216,23 +214,16 @@ function createServer() {
 			},
 		);
 	}
-
-	return server;
 }
 
 export default new OAuthProvider({
-	apiHandler: {
-		fetch: async (request, env, ctx) => {
-			const server = createServer();
-			return createMcpHandler(server)(request, env, ctx);
-		},
-	},
+	apiHandler: MyMCP.serve("/mcp") as any,
 	apiRoute: "/mcp",
 	authorizeEndpoint: "/authorize",
 	clientRegistrationEndpoint: "/register",
 	defaultHandler: GitHubHandler as any,
 	resourceMetadata: {
-		resource: "https://github-mcp-server.93mrangel.workers.dev/mcp",
+		resource: "https://workers.dev",
 	},
 	tokenEndpoint: "/token",
 });
