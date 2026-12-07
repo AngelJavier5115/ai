@@ -33,7 +33,7 @@ function decodeBase64Utf8(base64: string): string {
 export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props> {
 	server = new McpServer({
 		name: "GitHub Read-Write MCP Server",
-		version: "1.2.0",
+		version: "1.3.0",
 	});
 
 	async init() {
@@ -260,6 +260,28 @@ export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props
 						type: "text",
 					}],
 				};
+			},
+		);
+
+
+		this.server.registerTool(
+			"runCreateLiteWorkbench",
+			{
+				description: "Ejecuta tareas predefinidas en un runner Linux efímero con Rust estable y acceso a red para el repositorio AngelJavier5115/create-lite-horizon. Tareas: build-hmod o validate-content. No acepta comandos shell arbitrarios. Úsala cuando el usuario solicite compilar o validar.",
+				inputSchema: z.object({
+					task: z.enum(["build-hmod", "validate-content"]),
+					ref: z.string().optional().default("main"),
+				}),
+			},
+			async ({ task, ref }) => {
+				await octokit.rest.actions.createWorkflowDispatch({
+					owner: "AngelJavier5115",
+					repo: "create-lite-horizon",
+					workflow_id: "rust-workbench.yml",
+					ref: "main",
+					inputs: { task, ref },
+				});
+				return { content: [{ text: JSON.stringify({ requested: true, repository: "AngelJavier5115/create-lite-horizon", workflow: "rust-workbench.yml", task, ref, next_step: "Usa listWorkflowRuns para obtener el run ID; después getWorkflowRunDetails y listWorkflowArtifacts." }, null, 2), type: "text" }] };
 			},
 		);
 
