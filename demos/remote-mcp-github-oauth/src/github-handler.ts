@@ -55,6 +55,11 @@ app.post("/authorize", async (c) => {
 
     if (!state.oauthReqInfo?.clientId) return c.text("Invalid request", 400);
 
+    if (!c.env.GITHUB_CLIENT_ID) {
+      console.error("GitHub OAuth configuration error: GITHUB_CLIENT_ID is missing.");
+      return c.text("GitHub OAuth is not configured in this Worker environment.", 503);
+    }
+
     const { stateToken } = await createOAuthState(state.oauthReqInfo, c.env.OAUTH_KV);
     const { setCookie: sessionBindingCookie } = await bindStateToSession(stateToken);
     const headers = new Headers();
@@ -92,6 +97,11 @@ app.get("/callback", async (c) => {
   }
 
   if (!oauthReqInfo.clientId) return c.text("Invalid OAuth request data", 400);
+
+  if (!c.env.GITHUB_CLIENT_ID || !c.env.GITHUB_CLIENT_SECRET) {
+    console.error("GitHub OAuth configuration error: client ID or client secret is missing.");
+    return c.text("GitHub OAuth is not configured in this Worker environment.", 503);
+  }
 
   const [accessToken, errResponse] = await fetchUpstreamAuthToken({
     client_id: c.env.GITHUB_CLIENT_ID,
