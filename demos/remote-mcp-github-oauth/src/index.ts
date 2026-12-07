@@ -34,7 +34,7 @@ function decodeBase64Utf8(base64: string): string {
 export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props> {
 	server = new McpServer({
 		name: "GitHub Read-Write MCP Server",
-		version: "1.3.0",
+		version: "1.4.0",
 	});
 
 	async init() {
