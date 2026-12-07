@@ -6,7 +6,6 @@ import { Octokit } from "octokit";
 import { z } from "zod";
 import { GitHubHandler } from "./github-handler";
 
-// Context from the auth process, encrypted and stored in the auth token.
 type Props = {
 	login: string;
 	name: string;
@@ -14,78 +13,205 @@ type Props = {
 	accessToken: string;
 };
 
-const ALLOWED_USERNAMES = new Set<string>([
-	// Add GitHub usernames of users who should have access to the image generation tool
-	// For example: 'yourusername', 'coworkerusername'
-]);
+function encodeBase64Utf8(str: string): string {
+	const bytes = new TextEncoder().encode(str);
+	let binary = "";
+	for (let i = 0; i < bytes.byteLength; i++) {
+		binary += String.fromCharCode(bytes[i]);
+	}
+	return btoa(binary);
+}
+
+function decodeBase64Utf8(base64: string): string {
+	const binary = atob(base64.replace(/\s/g, ""));
+	const bytes = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) {
+		bytes[i] = binary.charCodeAt(i);
+	}
+	return new TextDecoder().decode(bytes);
+}
 
 function createServer() {
 	const server = new McpServer({
-		name: "Github OAuth Proxy Demo",
+		name: "GitHub Read-Write MCP Server",
 		version: "1.0.0",
 	});
 	const props = getMcpAuthContext()?.props as Props | undefined;
 
-	server.registerTool(
-		"add",
-		{
-			description: "Add two numbers the way only MCP can",
-			inputSchema: z.object({ a: z.number(), b: z.number() }),
-		},
-		async ({ a, b }) => ({
-			content: [{ text: String(a + b), type: "text" }],
-		}),
-	);
-
 	if (props) {
+		const octokit = new Octokit({ auth: props.accessToken });
+
 		server.registerTool(
-			"userInfoOctokit",
+			"getUserInfo",
 			{
-				description: "Get user info from GitHub, via Octokit",
+				description: "Obtiene la información del usuario autenticado en GitHub.",
 			},
 			async () => {
-				const octokit = new Octokit({ auth: props.accessToken });
+				const { data } = await octokit.rest.users.getAuthenticated();
+				return {
+					content: [{ text: JSON.stringify({ login: data.login, name: data.name }), type: "text" }],
+				};
+			},
+		);
+
+		server.registerTool(
+			"listRepos",
+			{
+				description: "Lista los repositorios del usuario autenticado en GitHub.",
+				inputSchema: z.object({
+					per_page: z.number().optional().default(30),
+				}),
+			},
+			async ({ per_page }) => {
+				const { data } = await octokit.rest.repos.listForAuthenticatedUser({
+					sort: "updated",
+					per_page,
+				});
+				const repos = data.map((r) => ({
+					full_name: r.full_name,
+					private: r.private,
+					default_branch: r.default_branch,
+					description: r.description,
+				}));
+				return {
+					content: [{ text: JSON.stringify(repos, null, 2), type: "text" }],
+				};
+			},
+		);
+
+		server.registerTool(
+			"getFileOrDir",
+			{
+				description: "Lee el contenido de un archivo o lista los archivos de una carpeta en un repositorio.",
+				inputSchema: z.object({
+					owner: z.string().describe("Dueño del repo (ej. AngelJavier515)"),
+					repo: z.string().describe("Nombre del repositorio"),
+					path: z.string().default("").describe("Ruta del archivo o carpeta (vacío para la raíz)"),
+					ref: z.string().optional().describe("Rama o commit (opcional)"),
+				}),
+			},
+			async ({ owner, repo, path, ref }) => {
+				const { data } = await octokit.rest.repos.getContent({ owner, repo, path, ref });
+				if (Array.isArray(data)) {
+					const items = data.map((item) => ({ name: item.name, path: item.path, type: item.type }));
+					return { content: [{ text: JSON.stringify(items, null, 2), type: "text" }] };
+				}
+				if ("content" in data && data.content) {
+					return {
+						content: [
+							{
+								text: JSON.stringify(
+									{ path: data.path, sha: data.sha, content: decodeBase64Utf8(data.content) },
+									null,
+									2,
+								),
+								type: "text",
+							},
+						],
+					};
+				}
+				return { content: [{ text: JSON.stringify(data), type: "text" }] };
+			},
+		);
+
+		server.registerTool(
+			"createOrUpdateFile",
+			{
+				description: "Crea un archivo nuevo o actualiza uno existente haciendo un commit en GitHub.",
+				inputSchema: z.object({
+					owner: z.string().describe("Dueño del repo (ej. AngelJavier515)"),
+					repo: z.string().describe("Nombre del repositorio"),
+					path: z.string().describe("Ruta del archivo (ej. README.md o src/app.js)"),
+					content: z.string().describe("Contenido completo del archivo"),
+					message: z.string().describe("Mensaje del commit"),
+					branch: z.string().optional().describe("Rama destino (opcional, usa la default si se omite)"),
+				}),
+			},
+			async ({ owner, repo, path, content, message, branch }) => {
+				let sha: string | undefined;
+				try {
+					const existing = await octokit.rest.repos.getContent({ owner, repo, path, ref: branch });
+					if (!Array.isArray(existing.data) && "sha" in existing.data) {
+						sha = existing.data.sha;
+					}
+				} catch (_e) {
+					// Archivo nuevo
+				}
+
+				const { data } = await octokit.rest.repos.createOrUpdateFileContents({
+					owner,
+					repo,
+					path,
+					message,
+					content: encodeBase64Utf8(content),
+					sha,
+					branch,
+				});
+
 				return {
 					content: [
 						{
-							text: JSON.stringify(await octokit.rest.users.getAuthenticated()),
+							text: `Archivo guardado correctamente en ${path}. Commit: ${data.commit.html_url}`,
 							type: "text",
 						},
 					],
 				};
 			},
 		);
-	}
 
-	// Dynamically add tools based on the authenticated user's login.
-	if (props && ALLOWED_USERNAMES.has(props.login)) {
 		server.registerTool(
-			"generateImage",
+			"createBranch",
 			{
-				description:
-					"Generate an image using the `flux-1-schnell` model. Works best with 8 steps.",
+				description: "Crea una rama nueva a partir de otra rama existente.",
 				inputSchema: z.object({
-					prompt: z
-						.string()
-						.describe("A text description of the image you want to generate."),
-					steps: z
-						.number()
-						.min(4)
-						.max(8)
-						.default(4)
-						.describe(
-							"The number of diffusion steps; higher values can improve quality but take longer. Must be between 4 and 8, inclusive.",
-						),
+					owner: z.string(),
+					repo: z.string(),
+					newBranch: z.string().describe("Nombre de la nueva rama"),
+					fromBranch: z.string().default("main").describe("Rama base (ej. main)"),
 				}),
 			},
-			async ({ prompt, steps }) => {
-				const response = await env.AI.run("@cf/black-forest-labs/flux-1-schnell", {
-					prompt,
-					steps,
+			async ({ owner, repo, newBranch, fromBranch }) => {
+				const refData = await octokit.rest.git.getRef({
+					owner,
+					repo,
+					ref: `heads/${fromBranch}`,
 				});
-
+				await octokit.rest.git.createRef({
+					owner,
+					repo,
+					ref: `refs/heads/${newBranch}`,
+					sha: refData.data.object.sha,
+				});
 				return {
-					content: [{ data: response.image!, mimeType: "image/jpeg", type: "image" }],
+					content: [{ text: `Rama '${newBranch}' creada desde '${fromBranch}'.`, type: "text" }],
+				};
+			},
+		);
+
+		server.registerTool(
+			"createPullRequest",
+			{
+				description: "Abre un Pull Request en un repositorio de GitHub.",
+				inputSchema: z.object({
+					owner: z.string(),
+					repo: z.string(),
+					title: z.string(),
+					head: z.string().describe("Rama con los cambios"),
+					base: z.string().default("main").describe("Rama destino (ej. main)"),
+					body: z.string().optional().default(""),
+				}),
+			},
+			async ({ owner, repo, title, head, base, body }) => {
+				const { data } = await octokit.rest.pulls.create({
+					owner,
+					repo,
+					title,
+					head,
+					base,
+					body,
+				});
+				return {
+					content: [{ text: `Pull Request #${data.number} creado: ${data.html_url}`, type: "text" }],
 				};
 			},
 		);
@@ -94,20 +220,14 @@ function createServer() {
 	return server;
 }
 
-const mcpHandler = createMcpHandler(createServer);
-const apiHandler = {
-	fetch(request: Request, bindings: Env, ctx: ExecutionContext) {
-		return mcpHandler(request, bindings, ctx);
+export default new OAuthProvider({
+	apiHandler: async (request, env, ctx) => {
+		const server = createServer();
+		return createMcpHandler(server)(request, env, ctx);
 	},
-} satisfies ExportedHandler<Env>;
-
-export default new OAuthProvider<Env>({
-	apiHandler,
 	apiRoute: "/mcp",
 	authorizeEndpoint: "/authorize",
 	clientRegistrationEndpoint: "/register",
 	defaultHandler: GitHubHandler as any,
 	tokenEndpoint: "/token",
-	// The URL MCP clients connect to. Every token is bound to it.
-	resourceMetadata: { resource: env.MCP_RESOURCE },
 });
