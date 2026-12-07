@@ -30,14 +30,16 @@ function decodeBase64Utf8(base64: string): string {
 	return new TextDecoder().decode(bytes);
 }
 
-export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
+export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props> {
 	server = new McpServer({
 		name: "GitHub Read-Write MCP Server",
 		version: "1.0.0",
 	});
 
 	async init() {
-		const octokit = new Octokit({ auth: this.props.accessToken });
+		const accessToken = this.props?.accessToken;
+		if (!accessToken) throw new Error("GitHub OAuth access token is missing from the MCP session.");
+		const octokit = new Octokit({ auth: accessToken });
 
 		this.server.registerTool(
 			"getUserInfo",
