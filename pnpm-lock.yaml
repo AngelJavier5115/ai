@@ -394,6 +394,9 @@ importers:
       hono:
         specifier: ^4.12.27
         version: 4.12.27
+      fflate:
+        specifier: ^0.8.2
+        version: 0.8.2
       just-pick:
         specifier: ^4.2.0
         version: 4.2.0
@@ -6769,6 +6772,9 @@ packages:
   zod@4.4.3:
     resolution: {integrity: sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ==}
 
+  fflate@0.8.2:
+    resolution: {integrity: sha512-cPJU47OaAoCbg0pBvzsgpTPhmhqI5eJjh/JIu8tPj5q+T7iLvW/JAYUqmE7KOB4R1ZyEhzBaIQpQpardBF5z8A==}
+
 snapshots:
 
   '@ag-ui/core@0.0.52':
@@ -11799,3 +11805,4 @@ snapshots:
   zod@3.25.76: {}
 
   zod@4.4.3: {}
+  fflate@0.8.2: {}
