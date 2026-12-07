@@ -320,19 +320,20 @@ export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props
 			{
 				description: "Ejecuta tareas predefinidas en un runner Linux efímero con Rust estable y acceso a red para el repositorio AngelJavier5115/create-lite-horizon. Tareas: build-hmod o validate-content. No acepta comandos shell arbitrarios. Úsala cuando el usuario solicite compilar o validar.",
 				inputSchema: z.object({
-					task: z.enum(["build-hmod", "validate-content"]),
+					task: z.enum(["build-hmod", "validate-content", "cargo-check", "cargo-test"]),
 					ref: z.string().optional().default("main"),
+					rustProjectPath: z.string().optional().default("rust").describe("Ruta relativa de la crate Rust; solo se usa en cargo-check/cargo-test."),
 				}),
 			},
-			async ({ task, ref }) => {
+			async ({ task, ref, rustProjectPath }) => {
 				await octokit.rest.actions.createWorkflowDispatch({
 					owner: "AngelJavier5115",
 					repo: "create-lite-horizon",
 					workflow_id: "rust-workbench.yml",
 					ref: "main",
-					inputs: { task, ref },
+					inputs: { task, ref, rustProjectPath },
 				});
-				return { content: [{ text: JSON.stringify({ requested: true, repository: "AngelJavier5115/create-lite-horizon", workflow: "rust-workbench.yml", task, ref, next_step: "Usa listWorkflowRuns para obtener el run ID; después getWorkflowRunDetails y listWorkflowArtifacts." }, null, 2), type: "text" }] };
+				return { content: [{ text: JSON.stringify({ requested: true, repository: "AngelJavier5115/create-lite-horizon", workflow: "rust-workbench.yml", task, ref, rustProjectPath, next_step: "Usa listWorkflowRuns para obtener el run ID; después getWorkflowRunDetails y listWorkflowArtifacts." }, null, 2), type: "text" }] };
 			},
 		);
 
