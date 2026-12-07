@@ -217,8 +217,9 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 }
 
 export default new OAuthProvider({
-	apiRoute: "/mcp",
-	apiHandler: MyMCP.serve("/mcp"),
+	apiHandlers: {
+		"/mcp": MyMCP.serve("/mcp"),
+	},
 	authorizeEndpoint: "/authorize",
 	clientRegistrationEndpoint: "/register",
 	defaultHandler: GitHubHandler as any,
