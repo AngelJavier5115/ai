@@ -232,7 +232,7 @@ export default new OAuthProvider({
 	clientRegistrationEndpoint: "/register",
 	defaultHandler: GitHubHandler as any,
 	resourceMetadata: {
-		resource: "https://workers.dev",
+		resource: "https://github-mcp-server.93mrangel.workers.dev/mcp",
 	},
 	tokenEndpoint: "/token",
 });
