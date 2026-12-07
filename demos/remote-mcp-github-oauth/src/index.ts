@@ -229,5 +229,8 @@ export default new OAuthProvider({
 	authorizeEndpoint: "/authorize",
 	clientRegistrationEndpoint: "/register",
 	defaultHandler: GitHubHandler as any,
+	resourceMetadata: {
+		resource: "https://workers.dev",
+	},
 	tokenEndpoint: "/token",
 });
