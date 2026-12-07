@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpAgent } from "agents/mcp";
 import { Octokit } from "octokit";
 import { z } from "zod";
+import { unzipSync, strFromU8 } from "fflate";
 import { GitHubHandler } from "./github-handler";
 
 type Props = {
@@ -264,6 +265,56 @@ export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props
 		);
 
 
+
+		this.server.registerTool(
+			"getWorkflowRunLogs",
+			{
+				description: "Descarga y extrae los logs de GitHub Actions para diagnosticar errores reales de compilación. Devuelve archivos .txt con límite de salida para evitar respuestas gigantes.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), runId: z.number().int(), maxCharsPerFile: z.number().int().min(1000).max(60000).optional().default(30000) }),
+			},
+			async ({ owner, repo, runId, maxCharsPerFile }) => {
+				const response = await fetch(`https://api.github.com/repos/${owner}/${repo}/actions/runs/${runId}/logs`, {
+					headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "github-mcp-server" },
+					redirect: "follow",
+				});
+				if (!response.ok) throw new Error(`No se pudieron descargar los logs (HTTP ${response.status}).`);
+				const archive = new Uint8Array(await response.arrayBuffer());
+				if (archive.byteLength > 25 * 1024 * 1024) throw new Error("El ZIP de logs supera el límite de 25 MiB; consulta los logs desde GitHub Actions.");
+				const files = unzipSync(archive);
+				let remaining = 250000;
+				const logs = Object.entries(files).filter(([name]) => name.endsWith(".txt")).map(([name, bytes]) => {
+					const raw = strFromU8(bytes);
+					const limit = Math.min(maxCharsPerFile, remaining);
+					const content = raw.slice(0, Math.max(0, limit));
+					remaining -= content.length;
+					return { file: name, chars: raw.length, truncated: raw.length > content.length, content };
+				}).filter((file) => file.content.length > 0);
+				return { content: [{ text: JSON.stringify({ runId, archiveBytes: archive.byteLength, files: logs, note: remaining <= 0 ? "Se alcanzó el límite global de salida de logs." : undefined }, null, 2), type: "text" }] };
+			},
+		);
+
+		this.server.registerTool(
+			"waitForWorkflowRun",
+			{
+				description: "Espera de forma acotada a que una ejecución de GitHub Actions termine y devuelve su estado final. Si el tiempo se agota, devuelve el estado actual para poder volver a esperar.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), runId: z.number().int(), maxWaitSeconds: z.number().int().min(5).max(120).optional().default(60), pollIntervalSeconds: z.number().int().min(2).max(15).optional().default(5) }),
+			},
+			async ({ owner, repo, runId, maxWaitSeconds, pollIntervalSeconds }) => {
+				const deadline = Date.now() + maxWaitSeconds * 1000;
+				let run: any;
+				do {
+					const response = await octokit.rest.actions.getWorkflowRun({ owner, repo, run_id: runId });
+					run = response.data;
+					if (run.status === "completed") break;
+					const remaining = deadline - Date.now();
+					if (remaining <= 0) break;
+					await new Promise((resolve) => setTimeout(resolve, Math.min(pollIntervalSeconds * 1000, remaining)));
+				} while (Date.now() < deadline);
+				return { content: [{ text: JSON.stringify({ runId, status: run.status, conclusion: run.conclusion, completed: run.status === "completed", timedOut: run.status !== "completed", html_url: run.html_url, updated_at: run.updated_at }, null, 2), type: "text" }] };
+			},
+		);
+
+
 		this.server.registerTool(
 			"runCreateLiteWorkbench",
 			{
@@ -341,6 +392,21 @@ export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props
 				return { content: [{ text: JSON.stringify({ artifact_id: artifactId, name: artifact.name, size_in_bytes: bytes.byteLength, format: "zip", base64: btoa(binary) }), type: "text" }] };
 			},
 		);
+
+
+		this.server.registerTool(
+			"getWorkflowArtifactDownloadUrl",
+			{
+				description: "Obtiene el enlace autenticado de descarga de un artefacto de GitHub Actions y sus metadatos. Útil para abrir el ZIP desde GitHub cuando el agente no necesita transportar el binario por MCP.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), artifactId: z.number().int() }),
+			},
+			async ({ owner, repo, artifactId }) => {
+				const { data } = await octokit.rest.actions.getArtifact({ owner, repo, artifact_id: artifactId });
+				if (data.expired) throw new Error("El artefacto ya expiró.");
+				return { content: [{ text: JSON.stringify({ id: data.id, name: data.name, size_in_bytes: data.size_in_bytes, expires_at: data.expires_at, archive_download_url: data.archive_download_url, requires_github_authorization: true, note: "Este enlace descarga directamente desde GitHub; para un enlace temporal público y transferencia robusta de IPA se requiere habilitar almacenamiento R2." }, null, 2), type: "text" }] };
+			},
+		);
+
 
 		this.server.registerTool(
 			"uploadBinaryFile",
@@ -441,6 +507,25 @@ export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props
 				return { content: [{ text: JSON.stringify({ number: data.number, state: data.state, state_reason: data.state_reason, html_url: data.html_url }, null, 2), type: "text" }] };
 			},
 		);
+
+
+		this.server.registerTool(
+			"deleteIssue",
+			{
+				description: "Elimina permanentemente un issue de GitHub mediante GraphQL. Operación destructiva e irreversible: requiere confirmación explícita DELETE y no debe usarse para Pull Requests.",
+				inputSchema: z.object({ owner: z.string(), repo: z.string(), issueNumber: z.number().int(), confirmation: z.literal("DELETE") }),
+			},
+			async ({ owner, repo, issueNumber }) => {
+				const { data: issue } = await octokit.rest.issues.get({ owner, repo, issue_number: issueNumber });
+				if ("pull_request" in issue) throw new Error("GitHub no ofrece una operación soportada para eliminar Pull Requests. Puedes cerrarlo y eliminar su rama, pero el registro del PR permanece.");
+				const result: any = await octokit.graphql(
+					"mutation DeleteIssue($input: DeleteIssueInput!) { deleteIssue(input: $input) { clientMutationId } }",
+					{ input: { issueId: issue.node_id } },
+				);
+				return { content: [{ text: JSON.stringify({ deleted: Boolean(result.deleteIssue), issueNumber, repository: `${owner}/${repo}` }, null, 2), type: "text" }] };
+			},
+		);
+
 
 		this.server.registerTool(
 			"getIssue",
@@ -598,6 +683,29 @@ export class MyMCP extends McpAgent<Cloudflare.Env, Record<string, never>, Props
 				return { content: [{ text: JSON.stringify({ id: data.id, state: data.state, html_url: data.html_url, submitted_at: data.submitted_at }, null, 2), type: "text" }] };
 			},
 		);
+
+
+		this.server.registerTool(
+			"commentOnPullRequestLines",
+			{
+				description: "Publica comentarios de revisión en líneas concretas del diff de un Pull Request. Comprueba primero que cada ruta y línea pertenecen al diff actual.",
+				inputSchema: z.object({
+					owner: z.string(), repo: z.string(), pullNumber: z.number().int(),
+					body: z.string().optional(),
+					comments: z.array(z.object({ path: z.string().min(1), line: z.number().int().min(1), side: z.enum(["LEFT", "RIGHT"]).optional().default("RIGHT"), body: z.string().min(1), start_line: z.number().int().min(1).optional(), start_side: z.enum(["LEFT", "RIGHT"]).optional() })).min(1).max(20),
+				}),
+			},
+			async ({ owner, repo, pullNumber, body, comments }) => {
+				const { data: pr } = await octokit.rest.pulls.get({ owner, repo, pull_number: pullNumber });
+				const { data } = await octokit.rest.pulls.createReview({
+					owner, repo, pull_number: pullNumber, commit_id: pr.head.sha, event: "COMMENT",
+					body: body || "Comentarios específicos sobre el diff.",
+					comments: comments.map((comment) => ({ path: comment.path, line: comment.line, side: comment.side, body: comment.body, start_line: comment.start_line, start_side: comment.start_side })),
+				});
+				return { content: [{ text: JSON.stringify({ review_id: data.id, state: data.state, html_url: data.html_url, submitted_at: data.submitted_at, inline_comments: comments.length }, null, 2), type: "text" }] };
+			},
+		);
+
 
 		this.server.registerTool(
 			"mergePullRequest",
