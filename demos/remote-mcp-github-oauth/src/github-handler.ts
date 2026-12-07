@@ -69,7 +69,7 @@ app.post("/authorize", async (c) => {
       getUpstreamAuthorizeUrl({
         client_id: c.env.GITHUB_CLIENT_ID,
         redirect_uri: new URL("/callback", c.req.url).href,
-        scope: "repo read:user",
+        scope: "repo read:user workflow",
         state: stateToken,
         upstream_url: "https://github.com/login/oauth/authorize",
       }),
