@@ -78,6 +78,202 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 		);
 
 		this.server.registerTool(
+			"searchCode",
+			{
+				description: "Busca texto, símbolos, nombres de funciones o patrones en el código de un repositorio GitHub. Devuelve rutas, enlaces y fragmentos coincidentes cuando GitHub los proporciona. Puede buscar en cualquier repositorio público o accesible por la cuenta.",
+				inputSchema: z.object({
+					owner: z.string().describe("Propietario del repositorio"),
+					repo: z.string().describe("Nombre del repositorio"),
+					query: z.string().min(1).describe("Texto o símbolo a buscar"),
+					perPage: z.number().int().min(1).max(30).optional().default(10),
+				}),
+			},
+			async ({ owner, repo, query, perPage }) => {
+				const { data } = await octokit.rest.search.code({
+					q: `${query} repo:${owner}/${repo}`,
+					per_page: perPage,
+				});
+				const matches = data.items.map((item) => ({
+					name: item.name,
+					path: item.path,
+					html_url: item.html_url,
+					repository: item.repository.full_name,
+					sha: item.sha,
+					text_matches: (item as any).text_matches?.map((match: any) => match.fragment) ?? [],
+				}));
+				return {
+					content: [{ text: JSON.stringify({ total_count: data.total_count, incomplete_results: data.incomplete_results, matches }, null, 2), type: "text" }],
+				};
+			},
+		);
+
+		this.server.registerTool(
+			"listWorkflows",
+			{
+				description: "Lista los workflows de GitHub Actions configurados en un repositorio, con su estado y ruta.",
+				inputSchema: z.object({
+					owner: z.string(),
+					repo: z.string(),
+					perPage: z.number().int().min(1).max(100).optional().default(50),
+				}),
+			},
+			async ({ owner, repo, perPage }) => {
+				const { data } = await octokit.rest.actions.listRepoWorkflows({ owner, repo, per_page: perPage });
+				const workflows = data.workflows.map((workflow) => ({
+					id: workflow.id,
+					name: workflow.name,
+					path: workflow.path,
+					state: workflow.state,
+					html_url: workflow.html_url,
+				}));
+				return { content: [{ text: JSON.stringify(workflows, null, 2), type: "text" }] };
+			},
+		);
+
+		this.server.registerTool(
+			"listWorkflowRuns",
+			{
+				description: "Consulta ejecuciones recientes de GitHub Actions para conocer si la validación o compilación pasó o falló.",
+				inputSchema: z.object({
+					owner: z.string(),
+					repo: z.string(),
+					workflowId: z.union([z.string(), z.number()]).optional(),
+					branch: z.string().optional(),
+					perPage: z.number().int().min(1).max(100).optional().default(20),
+				}),
+			},
+			async ({ owner, repo, workflowId, branch, perPage }) => {
+				const params = { owner, repo, per_page: perPage, branch };
+				const response = workflowId === undefined
+					? await octokit.rest.actions.listWorkflowRunsForRepo(params)
+					: await octokit.rest.actions.listWorkflowRuns({ ...params, workflow_id: workflowId });
+				const runs = response.data.workflow_runs.map((run) => ({
+					id: run.id,
+					name: run.name,
+					event: run.event,
+					status: run.status,
+					conclusion: run.conclusion,
+					branch: run.head_branch,
+					commit: run.head_sha,
+					created_at: run.created_at,
+					updated_at: run.updated_at,
+					html_url: run.html_url,
+				}));
+				return { content: [{ text: JSON.stringify({ total_count: response.data.total_count, runs }, null, 2), type: "text" }] };
+			},
+		);
+
+		this.server.registerTool(
+			"getWorkflowRunDetails",
+			{
+				description: "Obtiene el resultado de una ejecución de GitHub Actions y el estado de cada job y paso para diagnosticar fallos.",
+				inputSchema: z.object({
+					owner: z.string(),
+					repo: z.string(),
+					runId: z.number().int(),
+				}),
+			},
+			async ({ owner, repo, runId }) => {
+				const [runResponse, jobsResponse] = await Promise.all([
+					octokit.rest.actions.getWorkflowRun({ owner, repo, run_id: runId }),
+					octokit.rest.actions.listJobsForWorkflowRun({ owner, repo, run_id: runId, per_page: 100 }),
+				]);
+				const run = runResponse.data;
+				const jobs = jobsResponse.data.jobs.map((job) => ({
+					id: job.id,
+					name: job.name,
+					status: job.status,
+					conclusion: job.conclusion,
+					started_at: job.started_at,
+					completed_at: job.completed_at,
+					steps: job.steps?.map((step) => ({
+						name: step.name,
+						status: step.status,
+						conclusion: step.conclusion,
+						number: step.number,
+					})) ?? [],
+				}));
+				return {
+					content: [{
+						text: JSON.stringify({
+							id: run.id,
+							name: run.name,
+						event: run.event,
+							status: run.status,
+							conclusion: run.conclusion,
+							branch: run.head_branch,
+							commit: run.head_sha,
+							created_at: run.created_at,
+							updated_at: run.updated_at,
+							html_url: run.html_url,
+							logs_url: (run as any).logs_url,
+							jobs,
+						}, null, 2),
+						type: "text",
+					}],
+				};
+			},
+		);
+
+		this.server.registerTool(
+			"dispatchWorkflow",
+			{
+				description: "Inicia un workflow de GitHub Actions en la rama indicada. Úsala solo cuando el usuario haya pedido ejecutar una validación o compilación; no modifica archivos por sí sola.",
+				inputSchema: z.object({
+					owner: z.string(),
+					repo: z.string(),
+					workflowId: z.union([z.string(), z.number()]).describe("ID o nombre de archivo del workflow, por ejemplo validate-content-mod.yml"),
+					ref: z.string().describe("Rama o ref donde se ejecutará"),
+					inputs: z.record(z.string(), z.string()).optional().describe("Inputs definidos por workflow_dispatch"),
+				}),
+			},
+			async ({ owner, repo, workflowId, ref, inputs }) => {
+				await octokit.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: workflowId, ref, inputs });
+				return {
+					content: [{ text: `Se solicitó la ejecución de '${workflowId}' en ${owner}/${repo} (ref: ${ref}). Consulta listWorkflowRuns para obtener el run ID y su resultado.`, type: "text" }],
+				};
+			},
+		);
+
+		this.server.registerTool(
+			"uploadBinaryFile",
+			{
+				description: "Crea o actualiza un archivo binario (por ejemplo PNG) en GitHub usando contenido base64 puro, sin prefijo data:. Límite de seguridad: 5 MiB decodificados. Requiere la ruta y rama exactas.",
+				inputSchema: z.object({
+					owner: z.string(),
+					repo: z.string(),
+					path: z.string(),
+					base64Content: z.string().min(1).max(7000000).describe("Bytes del archivo codificados en base64, sin data URI"),
+					message: z.string(),
+					branch: z.string().optional(),
+				}),
+			},
+			async ({ owner, repo, path, base64Content, message, branch }) => {
+				const normalizedBase64 = base64Content.replace(/\\s/g, "");
+				if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(normalizedBase64)) {
+					throw new Error("El contenido no es base64 válido. Envía base64 puro, sin prefijo data:.");
+				}
+				const decodedSize = atob(normalizedBase64).length;
+				if (decodedSize > 5 * 1024 * 1024) {
+					throw new Error("El archivo supera el límite de 5 MiB de esta herramienta.");
+				}
+				let sha: string | undefined;
+				try {
+					const existing = await octokit.rest.repos.getContent({ owner, repo, path, ref: branch });
+					if (!Array.isArray(existing.data) && "sha" in existing.data) sha = existing.data.sha;
+				} catch (error: any) {
+					if (error.status !== 404) throw error;
+				}
+				const { data } = await octokit.rest.repos.createOrUpdateFileContents({
+					owner, repo, path, message, content: normalizedBase64, sha, branch,
+				});
+				return {
+					content: [{ text: `Archivo binario guardado en ${path}. Commit: ${data.commit.html_url}`, type: "text" }],
+				};
+			},
+		);
+
+		this.server.registerTool(
 			"getFileOrDir",
 			{
 				description: "Lee el contenido de un archivo o lista los archivos de una carpeta en un repositorio.",
